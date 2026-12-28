@@ -1,0 +1,264 @@
+package giveaway;
+
+import com.mojang.blaze3d.platform.InputConstants;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.*;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import net.fabricmc.api.ClientModInitializer;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
+import net.fabricmc.fabric.api.client.message.v1.ClientReceiveMessageEvents;
+import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
+import net.fabricmc.fabric.api.client.rendering.v1.hud.VanillaHudElements;
+import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.client.KeyMapping;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.resources.Identifier;
+import net.minecraft.util.Util;
+
+public class Giveaway implements ClientModInitializer {
+    static final String PRIZE = "1 BILLION";
+    static final long ROUND_MS = 5 * 60 * 1000;
+    static final long SHOW_MS = 10_000;
+    static final long RESULT_MS = 8_000;
+    static final int WIDTH = 160;
+    static final Pattern JOIN = Pattern.compile("!join\\s+([A-Za-z0-9_.]{3,17})");
+
+    final Set<String> players = new LinkedHashSet<>();
+    final Random random = new Random();
+    final Path save = FabricLoader.getInstance().getConfigDir().resolve("giveaway.txt");
+
+    boolean running;
+    long roundEnd, showStart;
+    int x = 5, y = 40;
+
+    // current draw
+    int event;
+    String winner;
+    List<String> racers = new ArrayList<>();
+    final List<String[]> matches = new ArrayList<>();
+
+    KeyMapping start, up, down, left, right;
+
+    @Override
+    public void onInitializeClient() {
+        load();
+        KeyMapping.Category category = KeyMapping.Category.register(id("main"));
+        start = key("start", InputConstants.KEY_G, category);
+        up = key("up", InputConstants.KEY_UP, category);
+        down = key("down", InputConstants.KEY_DOWN, category);
+        left = key("left", InputConstants.KEY_LEFT, category);
+        right = key("right", InputConstants.KEY_RIGHT, category);
+
+        ClientReceiveMessageEvents.CHAT.register((message, signed, sender, params, time) -> read(message.getString()));
+        ClientReceiveMessageEvents.GAME.register((message, overlay) -> read(message.getString()));
+        ClientTickEvents.END_CLIENT_TICK.register(client -> tick());
+        HudElementRegistry.attachElementBefore(VanillaHudElements.CHAT, id("panel"), (g, delta) -> draw(g));
+    }
+
+    static Identifier id(String path) {
+        return Identifier.fromNamespaceAndPath("giveaway", path);
+    }
+
+    KeyMapping key(String name, int code, KeyMapping.Category category) {
+        return KeyBindingHelper.registerKeyBinding(new KeyMapping(
+                "key.giveaway." + name, InputConstants.Type.KEYSYM, code, category));
+    }
+
+    void read(String text) {
+        if (!running || winner != null) return;
+        Matcher m = JOIN.matcher(text);
+        if (m.find()) players.add(m.group(1));
+    }
+
+    void tick() {
+        while (start.consumeClick()) {
+            running = !running;
+            newRound();
+        }
+        boolean moved = false;
+        while (up.consumeClick()) { y -= 5; moved = true; }
+        while (down.consumeClick()) { y += 5; moved = true; }
+        while (left.consumeClick()) { x -= 5; moved = true; }
+        while (right.consumeClick()) { x += 5; moved = true; }
+        if (moved) store();
+
+        if (!running) return;
+        long now = Util.getMillis();
+        if (winner == null && now >= roundEnd) {
+            if (players.isEmpty()) newRound();
+            else pick(now);
+        } else if (winner != null && now - showStart > SHOW_MS + RESULT_MS) {
+            newRound();
+        }
+    }
+
+    void newRound() {
+        players.clear();
+        winner = null;
+        roundEnd = Util.getMillis() + ROUND_MS;
+    }
+
+    // Every player has an equal chance. The animation only shows the result.
+    void pick(long now) {
+        showStart = now;
+        List<String> all = new ArrayList<>(players);
+        winner = all.get(random.nextInt(all.size()));
+        event = random.nextInt(3);
+
+        Collections.shuffle(all, random);
+        all.remove(winner);
+        racers = new ArrayList<>(all.subList(0, Math.min(7, all.size())));
+        racers.add(random.nextInt(racers.size() + 1), winner);
+
+        // chess bracket: each match is {player 1, player 2, who advances}
+        matches.clear();
+        List<String> round = new ArrayList<>(racers);
+        while (round.size() > 1) {
+            List<String> next = new ArrayList<>();
+            for (int i = 0; i < round.size(); i += 2) {
+                if (i + 1 == round.size()) { next.add(round.get(i)); continue; }
+                String a = round.get(i), b = round.get(i + 1);
+                String w = a.equals(winner) ? a : b.equals(winner) ? b : random.nextBoolean() ? a : b;
+                matches.add(new String[] {a, b, w});
+                next.add(w);
+            }
+            round = next;
+        }
+    }
+
+    void draw(GuiGraphics g) {
+        if (!running) return;
+        x = Math.max(0, Math.min(x, g.guiWidth() - WIDTH));
+        y = Math.max(0, Math.min(y, g.guiHeight() - 120));
+        long left = Math.max(0, roundEnd - Util.getMillis());
+
+        g.fill(x, y, x + WIDTH, y + 120, 0xC0101020);
+        g.fill(x, y, x + WIDTH, y + 14, 0xFFB8860B);
+        text(g, "GIVEAWAY", x + 5, y + 3, 0xFFFFFFFF);
+        text(g, String.valueOf(players.size()), x + WIDTH - 20, y + 3, 0xFFFFFFFF);
+        text(g, String.format("%d:%02d", left / 60000, left / 1000 % 60), x + 5, y + 19, 0xFFFFFF55);
+        text(g, "Type in chat", x + 50, y + 17, 0xFFFFFFFF);
+        text(g, "!join <username>", x + 50, y + 27, 0xFFFFAA00);
+        text(g, "Prize: " + PRIZE, x + 5, y + 40, 0xFFFFD700);
+        g.fill(x + 5, y + 52, x + 5 + (int) ((WIDTH - 10) * left / ROUND_MS), y + 55, 0xFFFFD700);
+
+        List<String> list = new ArrayList<>(players);
+        int row = y + 60;
+        for (String name : list.subList(Math.max(0, list.size() - 5), list.size())) {
+            text(g, name, x + 8, row, 0xFFDDDDDD);
+            row += 11;
+        }
+
+        if (winner != null) drawShow(g);
+    }
+
+    void drawShow(GuiGraphics g) {
+        double t = Math.min(1.0, (Util.getMillis() - showStart) / (double) SHOW_MS);
+        int w = 260, h = 160;
+        int bx = (g.guiWidth() - w) / 2, by = (g.guiHeight() - h) / 2;
+        g.fill(bx, by, bx + w, by + h, 0xE0101020);
+
+        if (t >= 1) {
+            text(g, "WINNER", bx + 110, by + 55, 0xFFFFD700);
+            text(g, winner, bx + 90, by + 75, 0xFFFFFFFF);
+            text(g, "Prize: " + PRIZE, bx + 85, by + 95, 0xFFFFD700);
+        } else if (event == 0) {
+            race(g, bx, by, t);
+        } else if (event == 1) {
+            wheel(g, bx, by, t);
+        } else {
+            chess(g, bx, by, t);
+        }
+    }
+
+    void race(GuiGraphics g, int bx, int by, double t) {
+        text(g, "HORSE RACE", bx + 8, by + 6, 0xFFFFD700);
+        g.fill(bx + 230, by + 20, bx + 232, by + 150, 0xFFFFFFFF);
+        for (int i = 0; i < racers.size(); i++) {
+            String name = racers.get(i);
+            double speed = name.equals(winner) ? 1.0 : 0.75 + (i % 4) * 0.05;
+            double wobble = Math.sin(t * 20 + i * 2) * 0.04 * (1 - t);
+            int hx = bx + 8 + (int) (210 * Math.max(0, Math.min(1, t * speed + wobble)));
+            int hy = by + 22 + i * 16;
+            g.fill(hx, hy + 2, hx + 10, hy + 8, 0xFF8B5A2B);
+            g.fill(hx + 8, hy, hx + 13, hy + 4, 0xFF8B5A2B);
+            g.fill(hx + 1, hy + 8, hx + 3, hy + 11, 0xFF5C3A1A);
+            g.fill(hx + 7, hy + 8, hx + 9, hy + 11, 0xFF5C3A1A);
+            text(g, name, Math.min(hx + 16, bx + 150), hy + 2, 0xFFFFFFFF);
+        }
+    }
+
+    void wheel(GuiGraphics g, int bx, int by, double t) {
+        text(g, "SPIN THE WHEEL", bx + 8, by + 6, 0xFFFFD700);
+        int size = racers.size();
+        double eased = 1 - Math.pow(1 - t, 3);
+        int current = (int) (eased * (size * 5 + racers.indexOf(winner)));
+        for (int i = 0; i < size; i++) {
+            double angle = Math.PI * 2 * i / size - Math.PI / 2;
+            int px = bx + 130 + (int) (Math.cos(angle) * 80);
+            int py = by + 85 + (int) (Math.sin(angle) * 55);
+            boolean lit = i == current % size;
+            g.fill(px - 38, py - 6, px + 38, py + 7, lit ? 0xFFB8860B : 0xFF303050);
+            String name = racers.get(i);
+            text(g, name.substring(0, Math.min(11, name.length())), px - 34, py - 3, 0xFFFFFFFF);
+        }
+    }
+
+    void chess(GuiGraphics g, int bx, int by, double t) {
+        text(g, "CHESS BRACKET", bx + 8, by + 6, 0xFFFFD700);
+        if (matches.isEmpty()) return;
+        double progress = t * matches.size();
+        int index = Math.min(matches.size() - 1, (int) progress);
+        double part = progress - index;
+        String[] match = matches.get(index);
+
+        for (int r = 0; r < 8; r++) {
+            for (int c = 0; c < 8; c++) {
+                int sx = bx + 82 + c * 12, sy = by + 36 + r * 12;
+                g.fill(sx, sy, sx + 12, sy + 12, (r + c) % 2 == 0 ? 0xFFEEDDBB : 0xFF8B6F47);
+            }
+        }
+        // a few scripted moves: white and black pawns step forward
+        int white = part > 0.45 ? 4 : part > 0.15 ? 5 : 6;
+        int black = part > 0.6 ? 3 : part > 0.3 ? 2 : 1;
+        for (int c = 0; c < 8; c++) {
+            piece(g, bx, by, c, c == 4 ? white : 6, 0xFFFFFFFF);
+            piece(g, bx, by, c, c == 3 ? black : 1, 0xFF000000);
+        }
+        text(g, match[1], bx + 82, by + 24, 0xFFFFFFFF);
+        text(g, match[0], bx + 82, by + 136, 0xFFFFFFFF);
+        if (part > 0.7) text(g, match[2] + " advances!", bx + 70, by + 148, 0xFF55FF55);
+    }
+
+    void piece(GuiGraphics g, int bx, int by, int col, int row, int color) {
+        int sx = bx + 82 + col * 12, sy = by + 36 + row * 12;
+        g.fill(sx + 3, sy + 3, sx + 9, sy + 10, color);
+    }
+
+    void text(GuiGraphics g, String s, int tx, int ty, int color) {
+        g.drawString(Minecraft.getInstance().font, s, tx, ty, color, true);
+    }
+
+    void load() {
+        try {
+            String[] parts = Files.readString(save).trim().split(",");
+            x = Integer.parseInt(parts[0]);
+            y = Integer.parseInt(parts[1]);
+        } catch (Exception ignored) {
+            // no saved position yet
+        }
+    }
+
+    void store() {
+        try {
+            Files.writeString(save, x + "," + y);
+        } catch (IOException ignored) {
+            // position just won't be remembered
+        }
+    }
+}
