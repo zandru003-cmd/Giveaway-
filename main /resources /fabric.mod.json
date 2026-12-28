@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "id": "giveaway",
+  "version": "1.0.0",
+  "name": "Giveaway",
+  "environment": "client",
+  "entrypoints": { "client": ["giveaway.Giveaway"] },
+  "depends": { "fabricloader": ">=0.20.1", "fabric-api": "*" }
+}
